@@ -48,6 +48,8 @@ import static io.netty.handler.codec.http.cors.CorsConfigBuilder.*;
 import static org.hamcrest.CoreMatchers.*;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.IsEqual.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CorsHandlerTest {
 
@@ -508,6 +510,48 @@ public class CorsHandlerTest {
 
         assertThat(response.headers().get(ACCESS_CONTROL_ALLOW_PRIVATE_NETWORK), equalTo("false"));
         assertThat(ReferenceCountUtil.release(response), is(true));
+    }
+
+    @Test
+    public void shortCircuitWithNullOriginNotAllowedShouldBeForbidden() {
+        final CorsConfig config = forOrigin("http://localhost:8080").shortCircuit().build();
+        final HttpResponse response = simpleRequest(config, "null");
+        assertEquals(FORBIDDEN, response.status());
+        assertEquals("0", response.headers().get(CONTENT_LENGTH));
+        assertTrue(ReferenceCountUtil.release(response));
+    }
+
+    @Test
+    public void shortCircuitWithNullOriginAllowedShouldSucceed() {
+        final CorsConfig config = forOrigin("http://localhost:8080").allowNullOrigin().shortCircuit().build();
+        final HttpResponse response = simpleRequest(config, "null");
+        assertEquals(OK, response.status());
+        assertEquals("null", response.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN));
+        assertTrue(ReferenceCountUtil.release(response));
+    }
+
+    @Test
+    public void shortCircuitWithNullOriginAllowedShouldStillForbidUnlistedOrigin() {
+        // With allowNullOrigin() set, getForOrigin() must not hand its config to an arbitrary origin:
+        // an unlisted origin still has to be short-circuited with 403.
+        final CorsConfig config = forOrigin("http://localhost:8080").allowNullOrigin().shortCircuit().build();
+        final HttpResponse response = simpleRequest(config, "http://evil.com");
+        assertEquals(FORBIDDEN, response.status());
+        assertEquals("0", response.headers().get(CONTENT_LENGTH));
+        assertTrue(ReferenceCountUtil.release(response));
+    }
+
+    @Test
+    public void nullOriginAllowedConfigMustNotShadowLaterMatchingConfig() {
+        // A config with allowNullOrigin() must not claim every origin in getForOrigin(): the second,
+        // genuinely matching config has to be selected for a request from http://b.com.
+        final CorsConfig nullOriginConfig =
+                forOrigin("http://a.com").allowNullOrigin().shortCircuit().build();
+        final CorsConfig bConfig = forOrigin("http://b.com").shortCircuit().build();
+        final HttpResponse response = preflightRequest(Arrays.asList(nullOriginConfig, bConfig),
+                "http://b.com", "content-type", true);
+        assertEquals("http://b.com", response.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN));
+        assertTrue(ReferenceCountUtil.release(response));
     }
 
     private static HttpResponse simpleRequest(final CorsConfig config, final String origin) {
