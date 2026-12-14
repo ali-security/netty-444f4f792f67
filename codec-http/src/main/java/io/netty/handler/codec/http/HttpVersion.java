@@ -16,13 +16,11 @@
 package io.netty.handler.codec.http;
 
 import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
-import static io.netty.util.internal.ObjectUtil.checkNonEmptyAfterTrim;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.util.CharsetUtil;
 import io.netty.util.internal.ObjectUtil;
 
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -37,6 +35,8 @@ public class HttpVersion implements Comparable<HttpVersion> {
 
     static final String HTTP_1_0_STRING = "HTTP/1.0";
     static final String HTTP_1_1_STRING = "HTTP/1.1";
+    private static final int MAX_INT_DIV_10 = Integer.MAX_VALUE / 10;
+    private static final int MAX_INT_MOD_10 = Integer.MAX_VALUE % 10;
 
     /**
      * HTTP/1.0
@@ -65,8 +65,6 @@ public class HttpVersion implements Comparable<HttpVersion> {
         } else if (text == HTTP_1_0_STRING) {
             return HTTP_1_0;
         }
-
-        text = text.trim();
 
         if (text.isEmpty()) {
             throw new IllegalArgumentException("text is empty (possibly HTTP/0.9)");
@@ -116,19 +114,57 @@ public class HttpVersion implements Comparable<HttpVersion> {
      *        the {@code "Connection"} header is set to {@code "close"} explicitly.
      */
     public HttpVersion(String text, boolean keepAliveDefault) {
-        text = checkNonEmptyAfterTrim(text, "text").toUpperCase();
+        // Control characters or whitespace at the token boundary must fail the checks below.
+        ObjectUtil.checkNotNull(text, "text");
+        if (text.isEmpty()) {
+            throw new IllegalArgumentException("text must not be empty");
+        }
+        text = text.toUpperCase();
 
-        Matcher m = VERSION_PATTERN.matcher(text);
-        if (!m.matches()) {
+        int slashIndex = text.indexOf('/');
+        int dotIndex = text.indexOf('.', slashIndex + 1);
+
+        if (slashIndex <= 0 || dotIndex <= slashIndex + 1
+                || dotIndex >= text.length() - 1 || hasControlOrWhitespace(text, slashIndex)) {
             throw new IllegalArgumentException("invalid version format: " + text);
         }
 
-        protocolName = m.group(1);
-        majorVersion = Integer.parseInt(m.group(2));
-        minorVersion = Integer.parseInt(m.group(3));
+        protocolName = text.substring(0, slashIndex);
+        majorVersion = parseInt(text, slashIndex + 1, dotIndex);
+        minorVersion = parseInt(text, dotIndex + 1, text.length());
         this.text = protocolName + '/' + majorVersion + '.' + minorVersion;
         this.keepAliveDefault = keepAliveDefault;
         bytes = null;
+    }
+
+    private static boolean hasControlOrWhitespace(String s, int end) {
+        for (int i = 0; i < end; i++) {
+            char c = s.charAt(i);
+            if (Character.isISOControl(c) || Character.isWhitespace(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int parseInt(String text, int start, int end) {
+        int result = 0;
+        for (int i = start; i < end; i++) {
+            int digit = toDecimal(text.charAt(i));
+            if (result > MAX_INT_DIV_10 || result == MAX_INT_DIV_10 && digit > MAX_INT_MOD_10) {
+                throw new IllegalArgumentException("Invalid version number, too large: " + text);
+            }
+            result = result * 10 + digit;
+        }
+        return result;
+    }
+
+    private static int toDecimal(final int value) {
+        if (value < '0' || value > '9') {
+            throw new IllegalArgumentException("Invalid version number, only 0-9 (0x30-0x39) allowed," +
+                    " but received a '" + (char) value + "' (0x" + Integer.toHexString(value) + ")");
+        }
+        return value - '0';
     }
 
     /**
@@ -151,13 +187,14 @@ public class HttpVersion implements Comparable<HttpVersion> {
     private HttpVersion(
             String protocolName, int majorVersion, int minorVersion,
             boolean keepAliveDefault, boolean bytes) {
-        protocolName = checkNonEmptyAfterTrim(protocolName, "protocolName").toUpperCase();
+        ObjectUtil.checkNotNull(protocolName, "protocolName");
+        if (protocolName.isEmpty()) {
+            throw new IllegalArgumentException("protocolName must not be empty");
+        }
+        protocolName = protocolName.toUpperCase();
 
-        for (int i = 0; i < protocolName.length(); i ++) {
-            if (Character.isISOControl(protocolName.charAt(i)) ||
-                    Character.isWhitespace(protocolName.charAt(i))) {
-                throw new IllegalArgumentException("invalid character in protocolName");
-            }
+        if (hasControlOrWhitespace(protocolName, protocolName.length())) {
+            throw new IllegalArgumentException("invalid character in protocolName");
         }
 
         checkPositiveOrZero(majorVersion, "majorVersion");

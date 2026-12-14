@@ -611,6 +611,18 @@ public class HttpResponseDecoderTest {
     }
 
     @Test
+    public void testTrailingNulInVersionTokenIsRejected() {
+        // A NUL right after the version token must be rejected.
+        String responseStr = "HTTP/1.1" + (char) 0 + " 200 OK\r\nContent-Length: 0\r\n\r\n";
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpResponseDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(responseStr, CharsetUtil.US_ASCII)));
+        HttpResponse response = channel.readInbound();
+        assertTrue(response.decoderResult().isFailure());
+        assertThat(response.decoderResult().cause(), instanceOf(IllegalArgumentException.class));
+        assertFalse(channel.finish());
+    }
+
+    @Test
     public void testChunkedNotLastInTransferEncoding() {
         String responseStr = "HTTP/1.1 200 OK\r\n" +
                 "Transfer-Encoding: chunked, identity\r\n\r\n" +

@@ -119,6 +119,124 @@ public class HttpVersionParsingTest {
         });
     }
 
+    @Test
+    void testLeadingNulInStrictValueOfIsRejected() {
+        final String text = (char) 0x00 + "HTTP/1.1";
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpVersion.valueOf(text);
+            }
+        }, "leading NUL must be rejected");
+    }
+
+    @Test
+    void testTrailingNulInStrictValueOfIsRejected() {
+        final String text = "HTTP/1.1" + (char) 0x00;
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpVersion.valueOf(text);
+            }
+        }, "trailing NUL must be rejected");
+    }
+
+    @Test
+    void testLeadingControlCharInStrictValueOfIsRejected() {
+        // CR, LF, VT and FF must all be rejected in the version token.
+        for (int control : new int[] {0x0D, 0x0A, 0x0B, 0x0C}) {
+            final String text = (char) control + "HTTP/1.1";
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    HttpVersion.valueOf(text);
+                }
+            }, "control char 0x" + Integer.toHexString(control) + " must be rejected");
+        }
+    }
+
+    @Test
+    void testLeadingSpaceInStrictValueOfIsRejected() {
+        // A leading space in the version token must be rejected.
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpVersion.valueOf(" HTTP/1.1");
+            }
+        }, "leading space must be rejected");
+    }
+
+    @Test
+    void testLeadingNulInNonStrictValueOfIsRejected() {
+        final String text = (char) 0x00 + "HTTP/1.1";
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpVersion.valueOf(text);
+            }
+        }, "leading NUL must be rejected in non-strict mode too");
+    }
+
+    @Test
+    void testValidVersionsResolveCorrectly() {
+        assertSame(HttpVersion.HTTP_1_1, HttpVersion.valueOf("HTTP/1.1"));
+        assertSame(HttpVersion.HTTP_1_0, HttpVersion.valueOf("HTTP/1.0"));
+        assertEquals("ICAP", HttpVersion.valueOf("icap/1.0").protocolName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "H/9999999999.1",
+            "H/1.9999999999",
+            "H/2147483648.0",
+            "H/0.2147483648",
+            "H/4294967296.1",
+            "H/21474836470.1",
+    })
+    void testVersionNumberOverflowIsRejected(final String text) {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                HttpVersion.valueOf(text);
+            }
+        });
+    }
+
+    @Test
+    void testMaxVersionNumber() {
+        HttpVersion version = HttpVersion.valueOf("H/2147483647.0002147483647");
+        assertEquals(Integer.MAX_VALUE, version.majorVersion());
+        assertEquals(Integer.MAX_VALUE, version.minorVersion());
+        assertEquals("H/2147483647.2147483647", version.text());
+    }
+
+    @Test
+    void testTrailingControlCharOrWhitespaceInValueOfIsRejected() {
+        // Trailing control characters or whitespace must not be silently trimmed away.
+        for (int control : new int[] {0x00, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20}) {
+            final String text = "HTTP/1.1" + (char) control;
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    HttpVersion.valueOf(text);
+                }
+            }, "trailing char 0x" + Integer.toHexString(control) + " must be rejected");
+        }
+    }
+
+    @Test
+    void testControlCharInVersionTextConstructorIsRejected() {
+        for (final String text : new String[] {(char) 0x00 + "HTTP/1.1", "HTTP/1.1" + (char) 0x00,
+                (char) 0x0D + "ICAP/1.0", "ICAP/1.0" + (char) 0x0A}) {
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    new HttpVersion(text, true);
+                }
+            }, "control char must be rejected in " + text);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "HTTP ",
