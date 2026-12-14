@@ -132,5 +132,15 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <!-- surefire 2.22.2 ignores rerunFailingTestsCount for JUnit 5; 3.2.5 honours it for the ALPN timing flakes -->
+      <plugin>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.2.5</version>
+      </plugin>
+    </plugins>
+  </build>
 </project>
 
