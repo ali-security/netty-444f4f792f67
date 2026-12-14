@@ -24,9 +24,6 @@ import static io.netty.handler.codec.http.HttpHeaderValues.SNAPPY;
 
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.compression.Brotli;
-import io.netty.handler.codec.compression.BrotliDecoder;
-import io.netty.handler.codec.compression.JZlibDecoder;
-import io.netty.handler.codec.compression.JdkZlibDecoder;
 import io.netty.handler.codec.compression.ZlibCodecFactory;
 import io.netty.handler.codec.compression.ZlibDecoder;
 import io.netty.handler.codec.compression.ZlibWrapper;
@@ -99,22 +96,26 @@ public class HttpContentDecompressor extends HttpContentDecoder {
         if (GZIP.contentEqualsIgnoreCase(contentEncoding) ||
             X_GZIP.contentEqualsIgnoreCase(contentEncoding)) {
             return new EmbeddedChannel(ctx.channel().id(), ctx.channel().metadata().hasDisconnect(),
-                    ctx.channel().config(), newZlibDecoder(ZlibWrapper.GZIP));
+                    ctx.channel().config(), newZlibDecoder(ZlibWrapper.GZIP),
+                    new HttpDecompressionAllocationGuard(maxAllocation));
         }
         if (DEFLATE.contentEqualsIgnoreCase(contentEncoding) ||
             X_DEFLATE.contentEqualsIgnoreCase(contentEncoding)) {
             final ZlibWrapper wrapper = strict ? ZlibWrapper.ZLIB : ZlibWrapper.ZLIB_OR_NONE;
             // To be strict, 'deflate' means ZLIB, but some servers were not implemented correctly.
             return new EmbeddedChannel(ctx.channel().id(), ctx.channel().metadata().hasDisconnect(),
-                    ctx.channel().config(), newZlibDecoder(wrapper));
+                    ctx.channel().config(), newZlibDecoder(wrapper),
+                    new HttpDecompressionAllocationGuard(maxAllocation));
         }
         // The Brotli and Snappy decoders do not enforce the configured maxAllocation natively, so a
         // decompression bomb sent with one of these encodings would bypass the limit that is enforced
         // for gzip/deflate (CVE-2026-42587). Append a guard that caps the cumulative decompressed
         // output, mirroring the reject-on-overflow behavior of the zlib path.
+        // The decoders forward their output in bounded buffers as soon as it is produced (CVE-2025-58057), so
+        // the very same guard is used for gzip/deflate as well to keep the configured limit cumulative.
         if (Brotli.isAvailable() && BR.contentEqualsIgnoreCase(contentEncoding)) {
             return new EmbeddedChannel(ctx.channel().id(), ctx.channel().metadata().hasDisconnect(),
-              ctx.channel().config(), new BrotliDecoder(),
+              ctx.channel().config(), new HttpBrotliDecoder(),
               new HttpDecompressionAllocationGuard(maxAllocation));
         }
 
@@ -129,19 +130,15 @@ public class HttpContentDecompressor extends HttpContentDecoder {
     }
 
     /**
-     * Creates the {@link ZlibDecoder} used for {@code gzip} / {@code deflate} while honoring the configured
-     * {@code maxAllocation}. This is what {@code ZlibCodecFactory.newZlibDecoder(ZlibWrapper, int)} does in
-     * later versions of {@code netty-codec}; that overload does not exist here, so the very same decoder
-     * selection is reproduced locally instead of silently dropping the limit.
+     * Creates the {@link ZlibDecoder} used for {@code gzip} / {@code deflate}, choosing between the JDK and the
+     * JZlib based implementation like {@link ZlibCodecFactory} does. The decoders forward their output in bounded
+     * buffers as it is produced; the configured {@code maxAllocation} is enforced by the
+     * {@link HttpDecompressionAllocationGuard} that follows them.
      */
     private ZlibDecoder newZlibDecoder(ZlibWrapper wrapper) {
-        if (maxAllocation == 0) {
-            // No limit configured, keep using the factory so the behavior is completely unchanged.
-            return ZlibCodecFactory.newZlibDecoder(wrapper);
-        }
         if (PlatformDependent.javaVersion() < 7 || NO_JDK_ZLIB_DECODER) {
-            return new JZlibDecoder(wrapper, maxAllocation);
+            return new HttpJZlibDecoder(wrapper);
         }
-        return new JdkZlibDecoder(wrapper, true, maxAllocation);
+        return new HttpJdkZlibDecoder(wrapper, true);
     }
 }

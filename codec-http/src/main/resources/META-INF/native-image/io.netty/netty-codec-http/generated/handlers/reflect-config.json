@@ -7,6 +7,13 @@
     "queryAllPublicMethods": true
   },
   {
+    "name": "io.netty.handler.codec.http.HttpBrotliDecoder",
+    "condition": {
+      "typeReachable": "io.netty.handler.codec.http.HttpBrotliDecoder"
+    },
+    "queryAllPublicMethods": true
+  },
+  {
     "name": "io.netty.handler.codec.http.HttpClientCodec",
     "condition": {
       "typeReachable": "io.netty.handler.codec.http.HttpClientCodec"
@@ -49,6 +56,13 @@
     "queryAllPublicMethods": true
   },
   {
+    "name": "io.netty.handler.codec.http.HttpContentDecoder$ByteBufForwarder",
+    "condition": {
+      "typeReachable": "io.netty.handler.codec.http.HttpContentDecoder$ByteBufForwarder"
+    },
+    "queryAllPublicMethods": true
+  },
+  {
     "name": "io.netty.handler.codec.http.HttpContentDecompressor",
     "condition": {
       "typeReachable": "io.netty.handler.codec.http.HttpContentDecompressor"
@@ -66,6 +80,20 @@
     "name": "io.netty.handler.codec.http.HttpContentEncoder",
     "condition": {
       "typeReachable": "io.netty.handler.codec.http.HttpContentEncoder"
+    },
+    "queryAllPublicMethods": true
+  },
+  {
+    "name": "io.netty.handler.codec.http.HttpJdkZlibDecoder",
+    "condition": {
+      "typeReachable": "io.netty.handler.codec.http.HttpJdkZlibDecoder"
+    },
+    "queryAllPublicMethods": true
+  },
+  {
+    "name": "io.netty.handler.codec.http.HttpJZlibDecoder",
+    "condition": {
+      "typeReachable": "io.netty.handler.codec.http.HttpJZlibDecoder"
     },
     "queryAllPublicMethods": true
   },
