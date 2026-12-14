@@ -15,14 +15,376 @@
  */
 package io.netty.handler.codec.http;
 
+import io.netty.buffer.Unpooled;
 import io.netty.util.AsciiString;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.SplittableRandom;
+import java.util.function.LongFunction;
+import java.util.stream.Stream;
 
 import static io.netty.handler.codec.http.HttpHeadersTestUtils.of;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public class DefaultHttpRequestTest {
+    // Number of public constructor overloads of DefaultHttpRequest and DefaultFullHttpRequest, see newRequest().
+    private static final int CONSTRUCTOR_COUNT = 12;
+
+    public static Collection<String> invalidUris() {
+        return Arrays.asList(
+                "http://localhost/\r\n",
+                "/r\r\n?q=1",
+                "http://localhost/\r\n?q=1",
+                "/r\r\n/?q=1",
+                "http://localhost/\r\n/?q=1",
+                "/r\r\n",
+                "http://localhost/ HTTP/1.1\r\n\r\nPOST /p HTTP/1.1\r\n\r\n",
+                "/r HTTP/1.1\r\n\r\nPOST /p HTTP/1.1\r\n\r\n",
+                "/ path",
+                "/path ",
+                " /path",
+                "http://localhost/ ",
+                " http://localhost/",
+                "http://local host/"
+        );
+    }
+
+    public static Collection<String> invalidMethods() {
+        return Arrays.asList(
+                "GET ",
+                " GET",
+                "G ET",
+                " GET ",
+                "GET\r",
+                "GET\n",
+                "GET\r\n",
+                "GE\rT",
+                "GE\nT",
+                "GE\r\nT",
+                "\rGET",
+                "\nGET",
+                "\r\nGET",
+                " \r\nGET",
+                "\r \nGET",
+                "\r\n GET",
+                "\r\nGET ",
+                "\nGET ",
+                "\rGET ",
+                "\r GET",
+                " \rGET",
+                "\nGET ",
+                "\n GET",
+                " \nGET",
+                "GET \n",
+                "GET \r",
+                " GET\r",
+                " GET\r",
+                "GET \n",
+                " GET\n",
+                " GET\n",
+                "GE\nT ",
+                "GE\rT ",
+                " GE\rT",
+                " GE\rT",
+                "GE\nT ",
+                " GE\nT",
+                " GE\nT"
+        );
+    }
+
+    public static Stream<String> validUris() {
+        final String pdigit = "123456789";
+        final String digit = '0' + pdigit;
+        final String digitcolon = digit + ':';
+        final String alpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        final String alphanum = alpha + digit;
+        final String alphanumdot = alphanum + '.';
+        final String unreserved = alphanumdot + "-_~";
+        final String subdelims = "$&%=!+,;'()";
+        final String userinfochars = unreserved + subdelims + ':';
+        final String pathchars = unreserved + '/';
+        final String querychars = pathchars + subdelims + '?';
+        return new SplittableRandom().longs(1000)
+                .mapToObj(new LongFunction<String>() {
+                    @Override
+                    public String apply(long seed) {
+                        SplittableRandom rng = new SplittableRandom(seed);
+                        String start;
+                        String path;
+                        String query;
+                        String fragment;
+                        if (rng.nextBoolean()) {
+                            String scheme = rng.nextBoolean() ? "http://" : "HTTP://";
+                            String userinfo = rng.nextBoolean() ? "" : pick(rng, userinfochars, 1, 8) + '@';
+                            String host;
+                            String port;
+                            switch (rng.nextInt(3)) {
+                                case 0:
+                                    host = pick(rng, alphanum, 1, 1) + pick(rng, alphanumdot, 1, 5);
+                                    break;
+                                case 1:
+                                    host = pick(rng, pdigit, 1, 1) + pick(rng, digit, 0, 2) + '.' +
+                                            pick(rng, pdigit, 1, 1) + pick(rng, digit, 0, 2) + '.' +
+                                            pick(rng, pdigit, 1, 1) + pick(rng, digit, 0, 2) + '.' +
+                                            pick(rng, pdigit, 1, 1) + pick(rng, digit, 0, 2);
+                                    break;
+                                default:
+                                    host = '[' + pick(rng, digitcolon, 1, 8) + ']';
+                                    break;
+                            }
+                            if (rng.nextBoolean()) {
+                                port = ':' + pick(rng, pdigit, 1, 1) + pick(rng, digit, 0, 4);
+                            } else {
+                                port = "";
+                            }
+                            start = scheme + userinfo + host + port;
+                        } else {
+                            start = "";
+                        }
+                        path = '/' + pick(rng, pathchars, 0, 8);
+                        if (rng.nextBoolean()) {
+                            query = '?' + pick(rng, querychars, 0, 8);
+                        } else {
+                            query = "";
+                        }
+                        if (rng.nextBoolean()) {
+                            fragment = '#' + pick(rng, querychars, 0, 8);
+                        } else {
+                            fragment = "";
+                        }
+                        return start + path + query + fragment;
+                    }
+                });
+    }
+
+    public static Collection<String> wellKnownValidUris() {
+        return Arrays.asList(
+                "/",
+                "/path",
+                "/path?query=value",
+                "http://localhost/",
+                "http://localhost/path",
+                "*"
+        );
+    }
+
+    private static String pick(SplittableRandom rng, String cs, int lowerBound, int upperBound) {
+        int length = rng.nextInt(lowerBound, upperBound + 1);
+        StringBuilder sb = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            sb.append(cs.charAt(rng.nextInt(cs.length())));
+        }
+        return sb.toString();
+    }
+
+    public static Collection<String> validMethods() {
+        return Arrays.asList(
+                "GET",
+                "POST",
+                "PUT",
+                "HEAD",
+                "DELETE",
+                "OPTIONS",
+                "CONNECT",
+                "TRACE",
+                "PATCH",
+                "QUERY"
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidUris")
+    void constructorMustRejectIllegalUrisByDefault(final String uri) {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri);
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidUris")
+    void setUriMustRejectIllegalUrisByDefault(final String uri) {
+        final DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                request.setUri(uri);
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidUris")
+    void setUriOnFullRequestMustRejectIllegalUrisByDefault(final String uri) {
+        final DefaultFullHttpRequest request =
+                new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/safe");
+        try {
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    request.setUri(uri);
+                }
+            });
+            // A rejected URI must not have been stored.
+            assertEquals("/safe", request.uri());
+        } finally {
+            request.release();
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource({ "validUris", "wellKnownValidUris" })
+    void constructorMustAcceptValidUris(String uri) {
+        new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri);
+    }
+
+    @ParameterizedTest
+    @MethodSource({ "validUris", "wellKnownValidUris" })
+    void setUriMustAcceptValidUris(String uri) {
+        new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/").setUri(uri);
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidMethods")
+    void constructorMustRejectIllegalHttpMethodByDefault(final String method) {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                new DefaultHttpRequest(HttpVersion.HTTP_1_0, new HttpMethod("GET") {
+                    @Override
+                    public AsciiString asciiName() {
+                        return new AsciiString(method);
+                    }
+                }, "/");
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidMethods")
+    void setMethodMustRejectIllegalHttpMethodByDefault(final String method) {
+        final DefaultHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                request.setMethod(new HttpMethod("GET") {
+                    @Override
+                    public AsciiString asciiName() {
+                        return new AsciiString(method);
+                    }
+                });
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @MethodSource("validMethods")
+    void constructorMustAcceptAllHttpMethods(final String method) {
+        new DefaultHttpRequest(HttpVersion.HTTP_1_0, new HttpMethod("GET") {
+            @Override
+            public AsciiString asciiName() {
+                return new AsciiString(method);
+            }
+        }, "/");
+
+        new DefaultHttpRequest(HttpVersion.HTTP_1_0, new HttpMethod(method), "/");
+    }
+
+    @ParameterizedTest
+    @MethodSource("validMethods")
+    void setMethodMustAcceptAllHttpMethods(final String method) {
+        DefaultHttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
+
+        request.setMethod(new HttpMethod("GET") {
+            @Override
+            public AsciiString asciiName() {
+                return new AsciiString(method);
+            }
+        });
+
+        request.setMethod(new HttpMethod(method));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidUris")
+    void everyConstructorMustRejectIllegalUrisByDefault(String uri) {
+        for (int ctor = 0; ctor < CONSTRUCTOR_COUNT; ctor++) {
+            try {
+                newRequest(ctor, uri);
+                fail("constructor #" + ctor + " accepted an illegal URI");
+            } catch (IllegalArgumentException expected) {
+                // expected
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidUris")
+    void requestLineValidationCanBeDisabled(String uri) {
+        DefaultHttpRequest request = new DefaultHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.GET, uri, new DefaultHttpHeaders(), false);
+        assertEquals(uri, request.uri());
+        request.setUri(uri);
+        assertEquals(uri, request.uri());
+
+        DefaultFullHttpRequest fullRequest = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri,
+                Unpooled.buffer(0), new DefaultHttpHeaders(), new DefaultHttpHeaders(), false);
+        try {
+            assertEquals(uri, fullRequest.uri());
+            fullRequest.setUri(uri);
+            assertEquals(uri, fullRequest.uri());
+        } finally {
+            fullRequest.release();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static HttpRequest newRequest(int ctor, String uri) {
+        HttpVersion version = HttpVersion.HTTP_1_1;
+        HttpMethod method = HttpMethod.GET;
+        switch (ctor) {
+            case 0:
+                return new DefaultHttpRequest(version, method, uri);
+            case 1:
+                return new DefaultHttpRequest(version, method, uri, true);
+            case 2:
+                return new DefaultHttpRequest(version, method, uri, DefaultHttpHeadersFactory.headersFactory());
+            case 3:
+                return new DefaultHttpRequest(version, method, uri, new DefaultHttpHeaders());
+            case 4:
+                return new DefaultHttpRequest(version, method, uri, new DefaultHttpHeaders(), true);
+            case 5:
+                return new DefaultFullHttpRequest(version, method, uri);
+            case 6:
+                return new DefaultFullHttpRequest(version, method, uri, Unpooled.buffer(0));
+            case 7:
+                return new DefaultFullHttpRequest(version, method, uri, true);
+            case 8:
+                return new DefaultFullHttpRequest(version, method, uri, Unpooled.buffer(0), true);
+            case 9:
+                return new DefaultFullHttpRequest(version, method, uri, Unpooled.buffer(0),
+                        DefaultHttpHeadersFactory.headersFactory(), DefaultHttpHeadersFactory.trailersFactory());
+            case 10:
+                return new DefaultFullHttpRequest(version, method, uri, Unpooled.buffer(0),
+                        new DefaultHttpHeaders(), new DefaultHttpHeaders());
+            case 11:
+                return new DefaultFullHttpRequest(version, method, uri, Unpooled.buffer(0),
+                        new DefaultHttpHeaders(), new DefaultHttpHeaders(), true);
+            default:
+                throw new AssertionError(ctor);
+        }
+    }
 
     @Test
     public void testHeaderRemoval() {
